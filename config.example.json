@@ -3,5 +3,10 @@
   "DEVICE_PORT": 4370,
   "GYM_NAME": "Star Gym",
   "CURRENCY": "دينار",
-  "BACKUP_EVERY_HOURS": 6
+  "BACKUP_EVERY_HOURS": 6,
+  "SYNC_URL": "https://YOUR-PROJECT.supabase.co",
+  "SYNC_KEY": "sb_secret_REPLACE_ME",
+  "SYNC_BUCKET": "gym-sync",
+  "SYNC_PASSPHRASE": "REPLACE-WITH-A-LONG-PASSPHRASE",
+  "SYNC_INTERVAL_SECONDS": 60
 }

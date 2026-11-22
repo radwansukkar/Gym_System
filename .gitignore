@@ -5,6 +5,10 @@ backups/
 app.log*
 config.json
 
+# مزامنة المالك: سجلات ونسخة البيانات المحمّلة (بيانات شخصية)
+sync_agent.log*
+viewer_cache/
+
 # بيئة بايثون الافتراضية (عندك اسمها Gym_System جوا مجلد المشروع)
 /Gym_System/
 venv/
