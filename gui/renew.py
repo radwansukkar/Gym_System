@@ -1,4 +1,4 @@
-"""gui/renew.py - تجديد اشتراك لاعب (محمي بكلمة سر القسم)"""
+"""gui/renew.py - تجديد اشتراك لاعب (محمي بكلمة سر القسم) + تعديل ملاحظته"""
 import tkinter as tk
 from datetime import date, timedelta
 from tkinter import messagebox, ttk
@@ -24,16 +24,18 @@ class RenewWindow(access.GatedWindow):
         super().__init__(parent, gender)
         self.title(f"تجديد اشتراك - {access.SECTION[gender]}")
         self.configure(bg=C.COLORS["bg"], padx=20, pady=14)
-        C.center_on(self, parent, 880, 740)
+        C.center_on(self, parent, 880, 800)
         self.transient(parent)
 
         self.selected = None
+        self.types = db.list_sub_types()          # الأنواع المفعّلة
         self.search_var = tk.StringVar()
-        self.type_var = tk.StringVar(value=db.SUB_TYPES[0])
+        self.type_var = tk.StringVar(value=self.types[0] if self.types else "")
         self.days_var = tk.StringVar(value="30")
         self.price_var = tk.StringVar()
         self.paid_var = tk.StringVar()
         self.old_var = tk.StringVar()
+        self.note_var = tk.StringVar()
         self.after_var = tk.StringVar(value="—")
         self.info_var = tk.StringVar(value="اختر لاعب من القائمة")
         self.mode_var = tk.StringVar()          # تجديد ولا نوع جديد
@@ -91,8 +93,9 @@ class RenewWindow(access.GatedWindow):
                             relief="flat", bg="white")
 
         type_box = tk.Frame(form, bg=bg)
-        ttk.Combobox(type_box, textvariable=self.type_var, values=db.SUB_TYPES, state="readonly",
-                     font=C.font(14), justify="right", width=12).pack(side="right")
+        self.type_combo = ttk.Combobox(type_box, textvariable=self.type_var, values=self.types,
+                                       state="readonly", font=C.font(14), justify="right", width=14)
+        self.type_combo.pack(side="right")
         tk.Label(type_box, textvariable=self.mode_var, font=C.font(12, True), bg=bg,
                  fg="#fbc531").pack(side="right", padx=12)
         row(0, "نوع الاشتراك", type_box)
@@ -113,6 +116,7 @@ class RenewWindow(access.GatedWindow):
         self.lbl_old.grid(row=6, column=1, sticky="e", padx=(10, 0), pady=5)
         self.old_entry = entry(self.old_var)
         self.old_entry.grid(row=6, column=0, sticky="ew", pady=5)
+        row(7, "ملاحظة (بتظهر عند البصمة)", entry(self.note_var))
 
         btns.columnconfigure((0, 1), weight=1, uniform="b")
         tk.Button(btns, text="تجديد الاشتراك", command=self._renew, font=C.font(14, True),
@@ -149,12 +153,16 @@ class RenewWindow(access.GatedWindow):
         if m["remaining"] > 0:
             info += f"  |  متبقي عليه دفع: {C.fmt_money(m['remaining'])}"
         self.info_var.set(info)
+        # الأنواع المفعّلة + أنواع اللاعب الحالية (حتى لو موقوفة، عشان يقدر يجددها)
+        values = list(dict.fromkeys(db.list_sub_types() + [x["sub_type"] for x in m["subs"]]))
+        self.type_combo.config(values=values)
         # بنقترح النوع الأقرب للانتهاء (أو المنتهي) للتجديد، وبتقدر تختار نوع ثاني (جديد) لتضيفه
         soonest = min(m["subs"], key=lambda x: x["days_left"])
-        if soonest["sub_type"] in db.SUB_TYPES:
+        if soonest["sub_type"] in values:
             self.type_var.set(soonest["sub_type"])
         self._update_mode()
         self.old_var.set("")
+        self.note_var.set(m["note"] or "")
         self._set_old_enabled(m["remaining"] > 0)
         self.lbl_old.config(text=f"دفعة على المتبقي القديم ({C.fmt_money(m['remaining'])})"
                             if m["remaining"] > 0 else "دفعة على المتبقي القديم")
@@ -190,20 +198,25 @@ class RenewWindow(access.GatedWindow):
             return
         m = self.selected
         try:
+            if not self.type_var.get():
+                raise ValueError("اختر نوع الاشتراك")
             days = C.parse_number(self.days_var.get(), "المدة", integer=True, minimum=1)
             price = C.parse_number(self.price_var.get(), "سعر التجديد")
             paid = C.parse_number(self.paid_var.get() or "0", "المدفوع")
             pay_old = C.parse_number(self.old_var.get() or "0", "الدفعة على المتبقي القديم")
+            note = self.note_var.get().strip()
             if paid > price:
                 raise ValueError("المدفوع أكبر من سعر التجديد")
             if pay_old > m["remaining"] + 1e-9:
                 raise ValueError("الدفعة أكبر من المتبقي القديم على اللاعب")
+            if len(note) > db.MAX_NOTE_LEN:
+                raise ValueError(f"الملاحظة طويلة (أقصى شي {db.MAX_NOTE_LEN} حرف)")
         except ValueError as e:
             messagebox.showwarning("تنبيه", str(e), parent=self)
             return
         try:
             res = db.renew_subscription(m["id"], days, price, paid, sub_type=self.type_var.get(),
-                                        pay_old=pay_old)
+                                        pay_old=pay_old, note=note)
         except ValueError as e:
             messagebox.showerror("ما تم التجديد", str(e), parent=self)
             return
@@ -215,8 +228,9 @@ class RenewWindow(access.GatedWindow):
         self.selected = None
         self._update_mode()
         self.info_var.set("اختر لاعب من القائمة")
-        for var in (self.price_var, self.paid_var, self.old_var):
+        for var in (self.price_var, self.paid_var, self.old_var, self.note_var):
             var.set("")
         self.days_var.set("30")
+        self.type_combo.config(values=db.list_sub_types())
         self._set_old_enabled(False)
         self._refresh_list()

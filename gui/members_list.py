@@ -10,12 +10,13 @@ from gui import common as C
 FILTERS = ("الكل", "ساري", "قرب الانتهاء", "منتهي", "عليه دفع")
 
 COLUMNS = [
-    ("name", "الاسم", 190, "e"),
+    ("name", "الاسم", 180, "e"),
     ("phone", "الهاتف", 100, "center"),
-    ("type", "النوع", 130, "center"),
-    ("days", "المتبقي", 180, "center"),
+    ("type", "النوع", 120, "center"),
+    ("days", "المتبقي", 160, "center"),
     ("state", "الحالة", 95, "center"),
     ("due", "عليه دفع", 75, "center"),
+    ("note", "ملاحظة", 160, "e"),
 ]
 
 HISTORY_COLUMNS = [
@@ -29,12 +30,18 @@ HISTORY_COLUMNS = [
 ]
 
 
+def short_note(note, limit=40):
+    """ملاحظة مختصرة للجداول (سطر واحد)."""
+    note = " ".join((note or "").split())
+    return note if len(note) <= limit else note[:limit - 1] + "…"
+
+
 class MembersListWindow(access.GatedWindow):
     def __init__(self, parent, gender):
         super().__init__(parent, gender)
         self.title(f"قائمة اللاعبين - {access.SECTION[gender]}")
         self.configure(bg=C.COLORS["bg"], padx=20, pady=14)
-        C.center_on(self, parent, 900, 680)
+        C.center_on(self, parent, 1000, 680)
         self.transient(parent)
 
         self.search_var = tk.StringVar()
@@ -114,7 +121,7 @@ class MembersListWindow(access.GatedWindow):
             due = C.fmt_money(m["remaining"]) if m["remaining"] > 0 else ""
             self.tree.insert("", "end", iid=str(m["id"]), tags=(tag,),
                              values=(m["name"], m["phone"] or "", C.types_text(m), C.days_text(m),
-                                     state, due))
+                                     state, due, short_note(m["note"])))
         if keep and self.tree.exists(keep[0]):
             self.tree.selection_set(keep[0])
 
@@ -129,20 +136,21 @@ class MembersListWindow(access.GatedWindow):
 
 
 class MemberDetails(tk.Toplevel):
-    """تفاصيل لاعب: بياناته، سجل اشتراكاته ودفعاته، وتسديد جزء من المتبقي."""
+    """تفاصيل لاعب: بياناته، ملاحظته، سجل اشتراكاته ودفعاته، وتسديد جزء من المتبقي."""
 
     def __init__(self, parent, member_id, on_change=None):
         super().__init__(parent)
         self.member_id = member_id
         self.on_change = on_change
         self.configure(bg=C.COLORS["bg"], padx=20, pady=14)
-        C.center_on(self, parent, 780, 730)
+        C.center_on(self, parent, 800, 780)
         self.transient(parent)
         self.bind("<Escape>", lambda e: self.destroy())
 
         self.title_var = tk.StringVar()
         self.info_var = tk.StringVar()
         self.subs_var = tk.StringVar()
+        self.note_var = tk.StringVar()
         self.rest_var = tk.StringVar()
         self.pay_var = tk.StringVar()
         self._build()
@@ -154,8 +162,11 @@ class MemberDetails(tk.Toplevel):
                  ).pack(anchor="e")
         tk.Label(self, textvariable=self.info_var, font=C.font(13), bg=bg, fg=C.COLORS["muted"],
                  justify="right").pack(anchor="e", pady=(2, 4))
-        tk.Label(self, textvariable=self.subs_var, font=C.font(13, True), bg=bg, fg=text,
-                 justify="right").pack(anchor="e", pady=(0, 6))
+        self.lbl_subs = tk.Label(self, textvariable=self.subs_var, font=C.font(13, True), bg=bg, fg=text,
+                                 justify="right")
+        self.lbl_subs.pack(anchor="e", pady=(0, 6))
+        self.lbl_note = tk.Label(self, textvariable=self.note_var, font=C.font(13, True), bg="#ffeaa7",
+                                 fg="#2d3436", justify="right", wraplength=720, padx=10, pady=6)
         self.lbl_rest = tk.Label(self, textvariable=self.rest_var, font=C.font(15, True), bg=bg,
                                  fg="#fbc531")
         self.lbl_rest.pack(anchor="e", pady=(0, 8))
@@ -165,12 +176,15 @@ class MemberDetails(tk.Toplevel):
                   ).pack(side="bottom", fill="x", pady=(8, 0))
         edit_row = tk.Frame(self, bg=bg)
         edit_row.pack(side="bottom", fill="x", pady=(8, 0))
-        edit_row.columnconfigure((0, 1), weight=1, uniform="e")
-        tk.Button(edit_row, text="تعديل البيانات", command=self._edit_member, font=C.font(12, True),
-                  bg=C.COLORS["btn"], fg="white", relief="flat", cursor="hand2", height=2
-                  ).grid(row=0, column=1, sticky="ew", padx=4)
+        edit_row.columnconfigure((0, 1, 2), weight=1, uniform="e")
+        tk.Button(edit_row, text="تعديل البيانات والملاحظة", command=self._edit_member,
+                  font=C.font(11, True), bg=C.COLORS["btn"], fg="white", relief="flat",
+                  cursor="hand2", height=2).grid(row=0, column=2, sticky="ew", padx=4)
         tk.Button(edit_row, text="تعديل مدة اشتراك (اختر من السجل)", command=self._edit_duration,
-                  font=C.font(12, True), bg=C.COLORS["btn"], fg="white", relief="flat",
+                  font=C.font(11, True), bg=C.COLORS["btn"], fg="white", relief="flat",
+                  cursor="hand2", height=2).grid(row=0, column=1, sticky="ew", padx=4)
+        tk.Button(edit_row, text="تغيير نوع الاشتراك", command=self._change_type,
+                  font=C.font(11, True), bg=C.COLORS["btn"], fg="white", relief="flat",
                   cursor="hand2", height=2).grid(row=0, column=0, sticky="ew", padx=4)
         self.pay_frame = tk.Frame(self, bg=bg)
         self.pay_frame.pack(side="bottom", fill="x", pady=(8, 4))
@@ -200,6 +214,12 @@ class MemberDetails(tk.Toplevel):
             f"{x['sub_type']}: " + (f"باقي {x['days_left']} يوم (آخر يوم {x['last_day']})"
                                    if x["active"] else f"منتهي (انتهى {x['last_day']})")
             for x in m["subs"]))
+        if m["note"]:
+            self.note_var.set(f"ملاحظة: {m['note']}")
+            self.lbl_note.pack(anchor="e", pady=(0, 8), before=self.lbl_rest)
+        else:
+            self.note_var.set("")
+            self.lbl_note.pack_forget()
         if m["remaining"] > 0:
             self.rest_var.set(f"المتبقي عليه دفع: {C.fmt_money(m['remaining'])}")
             self.lbl_rest.config(fg="#fbc531")
@@ -226,6 +246,14 @@ class MemberDetails(tk.Toplevel):
 
     def _edit_member(self):
         EditMemberDialog(self, db.get_member(self.member_id), on_saved=self._changed)
+
+    def _change_type(self):
+        m = db.get_member(self.member_id)
+        preselect = None
+        sel = self.tree.selection()
+        if sel:
+            preselect = self.tree.item(sel[0], "values")[3]      # عمود النوع بسجل الاشتراكات
+        ChangeTypeDialog(self, m, preselect, on_saved=self._changed)
 
     def _edit_duration(self):
         sel = self.tree.selection()
@@ -259,7 +287,7 @@ class MemberDetails(tk.Toplevel):
 
 
 class EditMemberDialog(tk.Toplevel):
-    """تعديل اسم اللاعب ورقم هاتفه. (القسم ثابت.)"""
+    """تعديل اسم اللاعب ورقم هاتفه وملاحظته (بتظهر على الشاشة كل ما يبصم). القسم ثابت."""
 
     def __init__(self, parent, member, on_saved=None):
         super().__init__(parent)
@@ -268,18 +296,20 @@ class EditMemberDialog(tk.Toplevel):
         self.title("تعديل بيانات اللاعب")
         self.configure(bg=C.COLORS["bg"], padx=24, pady=18)
         self.resizable(False, False)
-        C.center_on(self, parent, 500, 300)
+        C.center_on(self, parent, 560, 380)
         self.transient(parent)
         self.bind("<Escape>", lambda e: self.destroy())
         self.bind("<Return>", lambda e: self._save())
 
         self.name_var = tk.StringVar(value=member["name"])
         self.phone_var = tk.StringVar(value=member["phone"] or "")
+        self.note_var = tk.StringVar(value=member["note"] or "")
         bg, text = C.COLORS["bg"], C.COLORS["text"]
         form = tk.Frame(self, bg=bg)
         form.pack(fill="x")
         form.columnconfigure(0, weight=1)
-        for r, (label, var) in enumerate((("الاسم", self.name_var), ("رقم الهاتف", self.phone_var))):
+        for r, (label, var) in enumerate((("الاسم", self.name_var), ("رقم الهاتف", self.phone_var),
+                                          ("ملاحظة (بتظهر عند البصمة)", self.note_var))):
             tk.Label(form, text=label, font=C.font(13), bg=bg, fg=text, anchor="e"
                      ).grid(row=r, column=1, sticky="e", padx=(10, 0), pady=8)
             entry = tk.Entry(form, textvariable=var, font=C.font(14), justify="right",
@@ -287,6 +317,8 @@ class EditMemberDialog(tk.Toplevel):
             entry.grid(row=r, column=0, sticky="ew", pady=8)
             if r == 0:
                 entry.focus_set()
+        tk.Label(self, text="الملاحظة اختيارية. امسحها لتشيلها.", font=C.font(11), bg=bg,
+                 fg=C.COLORS["muted"]).pack(anchor="e")
         btns = tk.Frame(self, bg=bg)
         btns.pack(fill="x", pady=(16, 0))
         btns.columnconfigure((0, 1), weight=1, uniform="b")
@@ -299,10 +331,75 @@ class EditMemberDialog(tk.Toplevel):
 
     def _save(self):
         try:
-            db.update_member(self.member_id, self.name_var.get(), self.phone_var.get())
+            db.update_member(self.member_id, self.name_var.get(), self.phone_var.get(),
+                             note=self.note_var.get())
         except ValueError as e:
             messagebox.showwarning("تنبيه", str(e), parent=self)
             return
+        if self.on_saved:
+            self.on_saved()
+        self.destroy()
+
+
+class ChangeTypeDialog(tk.Toplevel):
+    """
+    تغيير نوع اشتراك لاعب (مثلاً انسجل حديد بالغلط وكان لازم ايروبيك).
+    بينتقل كل اشتراكات النوع القديم عند اللاعب للنوع الجديد بمدتها ودفعاتها.
+    """
+
+    def __init__(self, parent, member, preselect=None, on_saved=None):
+        super().__init__(parent)
+        self.member_id = member["id"]
+        self.on_saved = on_saved
+        self.title("تغيير نوع الاشتراك")
+        self.configure(bg=C.COLORS["bg"], padx=24, pady=18)
+        self.resizable(False, False)
+        C.center_on(self, parent, 560, 420)
+        self.transient(parent)
+        self.bind("<Escape>", lambda e: self.destroy())
+
+        old_types = [x["sub_type"] for x in member["subs"]]
+        new_types = db.list_sub_types()
+        self.old_var = tk.StringVar(value=preselect if preselect in old_types else old_types[0])
+        self.new_var = tk.StringVar()
+        bg, text = C.COLORS["bg"], C.COLORS["text"]
+        tk.Label(self, text=f"اللاعب: {member['name']}", font=C.font(16, True), bg=bg, fg=text
+                 ).pack(anchor="e", pady=(0, 12))
+        form = tk.Frame(self, bg=bg)
+        form.pack(fill="x")
+        form.columnconfigure(0, weight=1)
+        for r, (label, var, values) in enumerate((("النوع الحالي", self.old_var, old_types),
+                                                  ("النوع الجديد", self.new_var, new_types))):
+            tk.Label(form, text=label, font=C.font(13), bg=bg, fg=text, anchor="e"
+                     ).grid(row=r, column=1, sticky="e", padx=(10, 0), pady=8)
+            ttk.Combobox(form, textvariable=var, values=values, state="readonly", font=C.font(14),
+                         justify="right").grid(row=r, column=0, sticky="ew", pady=8)
+        tk.Label(self, text="بينتقل كل اشتراكات النوع الحالي عند هاللاعب للنوع الجديد، بمدتها ودفعاتها "
+                            "(الأيام المتبقية ما بتتغير). ما بينفع إذا اللاعب عنده النوع الجديد أصلاً.",
+                 font=C.font(11), bg=bg, fg=C.COLORS["muted"], wraplength=490, justify="right"
+                 ).pack(anchor="e", pady=(8, 0))
+        btns = tk.Frame(self, bg=bg)
+        btns.pack(side="bottom", fill="x", pady=(14, 0))
+        btns.columnconfigure((0, 1), weight=1, uniform="b")
+        tk.Button(btns, text="تغيير", command=self._save, font=C.font(13, True), bg=C.COLORS["save"],
+                  fg="white", relief="flat", cursor="hand2", height=2
+                  ).grid(row=0, column=1, sticky="ew", padx=5)
+        tk.Button(btns, text="إلغاء", command=self.destroy, font=C.font(13, True),
+                  bg=C.COLORS["cancel"], fg="white", relief="flat", cursor="hand2", height=2
+                  ).grid(row=0, column=0, sticky="ew", padx=5)
+
+    def _save(self):
+        new = self.new_var.get()
+        if not new:
+            messagebox.showwarning("تنبيه", "اختر النوع الجديد", parent=self)
+            return
+        try:
+            n = db.change_member_sub_type(self.member_id, self.old_var.get(), new)
+        except ValueError as e:
+            messagebox.showwarning("تنبيه", str(e), parent=self)
+            return
+        messagebox.showinfo("تم", f"تم تغيير النوع من «{self.old_var.get()}» إلى «{new}» ({n} اشتراك)",
+                            parent=self)
         if self.on_saved:
             self.on_saved()
         self.destroy()

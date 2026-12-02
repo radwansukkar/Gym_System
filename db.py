@@ -6,6 +6,8 @@
 - device_uid: رقم المستخدم على جهاز البصمة. الموظفين من 1 لـ 99، واللاعبين من 100 وطالع،
   فما في تعارض بينهم. والتخصيص بيتجنب أرقام موجودة أصلاً على الجهاز (مثل الأدمن).
 - الدفع: لكل اشتراك سعر كلي (price) ودفعات (payments)، والمتبقي = السعر - المدفوع.
+- أنواع الاشتراك: جدول sub_types (بتنضاف وبتتعدّل من البرنامج). SUB_TYPES بس القيم الأولية.
+- ملاحظة اللاعب (members.note): بتظهر على الشاشة كل ما يبصم.
 """
 import hashlib
 import hmac
@@ -24,13 +26,15 @@ DUPLICATE_WINDOW_MIN = 5      # بصمتين خلال هالمدة = حضور و
 FIRST_DEVICE_UID = 100       # أرقام اللاعبين على الجهاز من هون وطالع
 STAFF_UID_FIRST = 1          # أرقام الموظفين على الجهاز: من 1 لـ 99
 STAFF_UID_LAST = 99
-SUB_TYPES = ("حديد", "ايروبيك", "بوكسينج")
+SUB_TYPES = ("حديد", "ايروبيك", "بوكسينج")       # الأنواع الأولية (بتنزرع أول مرة بس)، بعدها من جدول sub_types
 GENDERS = ("ذكر", "أنثى")
 SECTION_NAMES = {"ذكر": "شباب", "أنثى": "نساء"}   # أسماء القسمين بالواجهة والتقرير
 PASSWORD_SCOPES = GENDERS + ("report", "staff")   # كلمة سر: شباب، نساء، التقرير اليومي، الموظفين
 STAFF_DUPLICATE_WINDOW_MIN = 2   # بصمتين للموظف خلال هالمدة = بصمة وحدة (مش دخول ثم خروج)
 PBKDF2_ITERATIONS = 200_000
 MIN_PASSWORD_LEN = 4
+MAX_NOTE_LEN = 500           # أقصى طول لملاحظة اللاعب
+MAX_TYPE_NAME_LEN = 30       # أقصى طول لاسم نوع الاشتراك
 
 
 # ---------------------------------------------------------------- اتصال
@@ -63,6 +67,7 @@ CREATE TABLE IF NOT EXISTS members (
     name        TEXT NOT NULL,
     phone       TEXT,
     gender      TEXT,
+    note        TEXT,
     device_uid  INTEGER NOT NULL UNIQUE,
     created_at  TEXT NOT NULL
 );
@@ -106,6 +111,12 @@ CREATE TABLE IF NOT EXISTS settings (
     key         TEXT PRIMARY KEY,
     value       TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sub_types (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL UNIQUE,
+    sort_order  INTEGER NOT NULL DEFAULT 0,
+    active      INTEGER NOT NULL DEFAULT 1
+);
 CREATE INDEX IF NOT EXISTS idx_att_date   ON attendance(scan_date);
 CREATE INDEX IF NOT EXISTS idx_att_uid    ON attendance(device_uid);
 CREATE INDEX IF NOT EXISTS idx_members_nm ON members(name);
@@ -116,13 +127,24 @@ CREATE INDEX IF NOT EXISTS idx_subs_member ON subscriptions(member_id);
 def init_db():
     with db() as conn:
         conn.executescript(SCHEMA)
-        # ترقية قواعد البيانات القديمة (اللي انعملت قبل إضافة الجنس)
+        # ترقية قواعد البيانات القديمة (اللي انعملت قبل إضافة الجنس / الملاحظة / أنواع الاشتراك)
         cols = [r["name"] for r in conn.execute("PRAGMA table_info(members)")]
         if "gender" not in cols:
             conn.execute("ALTER TABLE members ADD COLUMN gender TEXT")
+        if "note" not in cols:
+            conn.execute("ALTER TABLE members ADD COLUMN note TEXT")
         att_cols = [r["name"] for r in conn.execute("PRAGMA table_info(attendance)")]
         if "direction" not in att_cols:
             conn.execute("ALTER TABLE attendance ADD COLUMN direction TEXT")
+        # أنواع الاشتراك: أول مرة بنزرع القيم الأولية، وأي نوع موجود باشتراكات قديمة وناقص بنضيفه
+        if conn.execute("SELECT COUNT(*) FROM sub_types").fetchone()[0] == 0:
+            for i, name in enumerate(SUB_TYPES, start=1):
+                conn.execute("INSERT INTO sub_types (name, sort_order) VALUES (?,?)", (name, i))
+        known = {r["name"] for r in conn.execute("SELECT name FROM sub_types")}
+        for r in conn.execute("SELECT DISTINCT sub_type FROM subscriptions").fetchall():
+            if r["sub_type"] not in known:
+                conn.execute("INSERT INTO sub_types (name, sort_order) VALUES (?, "
+                             "(SELECT COALESCE(MAX(sort_order),0)+1 FROM sub_types))", (r["sub_type"],))
 
 
 # ---------------------------------------------------------------- كلمات السر
@@ -202,7 +224,160 @@ set_gender_password = set_password
 clear_gender_password = clear_password
 
 
+# ---------------------------------------------------------------- أنواع الاشتراك
+def _clean_type_name(name):
+    name = " ".join(str(name or "").split())          # بنشيل الفراغات الزايدة
+    if not name:
+        raise ValueError("اكتب اسم نوع الاشتراك")
+    if len(name) > MAX_TYPE_NAME_LEN:
+        raise ValueError(f"اسم النوع طويل (أقصى شي {MAX_TYPE_NAME_LEN} حرف)")
+    if "+" in name:
+        raise ValueError("اسم النوع ما بيصير فيه علامة +")
+    return name
+
+
+def list_sub_types(active_only=True):
+    """أسماء أنواع الاشتراك بالترتيب. active_only=True: المفعّلة بس (اللي بتظهر للتسجيل الجديد)."""
+    sql = "SELECT name FROM sub_types" + (" WHERE active=1" if active_only else "") + " ORDER BY sort_order, id"
+    with db() as conn:
+        return [r["name"] for r in conn.execute(sql)]
+
+
+def add_sub_type(name):
+    """يضيف نوع اشتراك جديد (مثلاً "يوغا"). بيرمي ValueError إذا موجود أو الاسم غلط."""
+    name = _clean_type_name(name)
+    with db() as conn:
+        if conn.execute("SELECT 1 FROM sub_types WHERE lower(name)=lower(?)", (name,)).fetchone():
+            raise ValueError("هاد النوع موجود مسبقاً")
+        conn.execute("INSERT INTO sub_types (name, sort_order) VALUES (?, "
+                     "(SELECT COALESCE(MAX(sort_order),0)+1 FROM sub_types))", (name,))
+    return name
+
+
+def rename_sub_type(old_name, new_name):
+    """
+    تعديل اسم نوع اشتراك. بيتغير الاسم عند كل اللاعبين المشتركين فيه (والتقارير القديمة بتعرضه بالاسم الجديد).
+    """
+    new_name = _clean_type_name(new_name)
+    with db() as conn:
+        if not conn.execute("SELECT 1 FROM sub_types WHERE name=?", (old_name,)).fetchone():
+            raise ValueError("النوع غير موجود")
+        if new_name == old_name:
+            return new_name
+        if conn.execute("SELECT 1 FROM sub_types WHERE lower(name)=lower(?) AND name<>?",
+                        (new_name, old_name)).fetchone():
+            raise ValueError("في نوع ثاني بنفس الاسم")
+        conn.execute("UPDATE subscriptions SET sub_type=? WHERE sub_type=?", (new_name, old_name))
+        conn.execute("UPDATE sub_types SET name=? WHERE name=?", (new_name, old_name))
+    return new_name
+
+
+def set_sub_type_active(name, active):
+    """
+    إيقاف/تفعيل نوع. النوع الموقوف ما بيظهر للتسجيل الجديد، بس اللاعبين المشتركين فيه بيضلوا
+    بسجلاتهم وبيقدروا يجددوه. لازم يضل نوع واحد مفعّل على الأقل.
+    """
+    with db() as conn:
+        if not conn.execute("SELECT 1 FROM sub_types WHERE name=?", (name,)).fetchone():
+            raise ValueError("النوع غير موجود")
+        if not active:
+            others = conn.execute("SELECT COUNT(*) FROM sub_types WHERE active=1 AND name<>?",
+                                  (name,)).fetchone()[0]
+            if others == 0:
+                raise ValueError("لازم يضل نوع واحد مفعّل على الأقل")
+        conn.execute("UPDATE sub_types SET active=? WHERE name=?", (int(bool(active)), name))
+
+
+def _type_order(conn):
+    """ترتيب الأنواع. (بنتحمّل غياب الجدول عشان نسخ مزامنة قديمة ما تنكسر.)"""
+    try:
+        return {r["name"]: r["sort_order"] for r in conn.execute("SELECT name, sort_order FROM sub_types")}
+    except sqlite3.OperationalError:
+        return {t: i for i, t in enumerate(SUB_TYPES)}
+
+
+def _latest_by_member(conn, sub_type, gender=None):
+    """آخر اشتراك من هالنوع لكل لاعب (مع اسمه وهاتفه)."""
+    rows = conn.execute(
+        "SELECT s.*, m.name AS member_name, m.phone AS member_phone, m.gender AS member_gender "
+        "FROM subscriptions s JOIN members m ON m.id=s.member_id "
+        "WHERE s.sub_type=? AND (? IS NULL OR m.gender=?) ORDER BY s.end_date DESC, s.id DESC",
+        (sub_type, gender, gender)).fetchall()
+    latest = {}
+    for r in rows:
+        latest.setdefault(r["member_id"], r)
+    return list(latest.values())
+
+
+def sub_type_stats(gender=None):
+    """لكل نوع: عدد المشتركين الساريين والمنتهين (gender: لاعبين قسم واحد بس)."""
+    today = _today().isoformat()
+    out = []
+    with db() as conn:
+        for t in conn.execute("SELECT name, active FROM sub_types ORDER BY sort_order, id").fetchall():
+            rows = _latest_by_member(conn, t["name"], gender)
+            active = sum(1 for r in rows if r["end_date"] > today)
+            out.append({"name": t["name"], "enabled": bool(t["active"]),
+                        "active_members": active, "expired_members": len(rows) - active})
+    return out
+
+
+def members_of_sub_type(sub_type, gender=None):
+    """لاعبين نوع اشتراك معين (حالة آخر اشتراك لكل لاعب). الساريين أول، وبعدين المنتهين."""
+    today = _today()
+    out = []
+    with db() as conn:
+        for r in _latest_by_member(conn, sub_type, gender):
+            end = date.fromisoformat(r["end_date"])
+            left = (end - today).days
+            out.append({"member_id": r["member_id"], "name": r["member_name"], "phone": r["member_phone"],
+                        "gender": r["member_gender"], "start_date": r["start_date"],
+                        "end_date": r["end_date"], "last_day": (end - timedelta(days=1)).isoformat(),
+                        "days_left": max(left, 0), "active": left > 0})
+    out.sort(key=lambda x: (not x["active"], x["days_left"] if x["active"] else 0, x["name"]))
+    return out
+
+
+def change_member_sub_type(member_id, old_type, new_type):
+    """
+    تغيير نوع اشتراك لاعب (مثلاً انسجل حديد بالغلط وكان لازم ايروبيك). بينتقل كل اشتراكات هالنوع عند اللاعب
+    للنوع الجديد بمدتها ودفعاتها. إذا اللاعب عنده النوع الجديد أصلاً بنرفض (ما بنقدر ندمج سلسلتين).
+    بيرجع عدد الاشتراكات اللي اتغيّرت.
+    """
+    with db() as conn:
+        if not conn.execute("SELECT 1 FROM members WHERE id=?", (member_id,)).fetchone():
+            raise ValueError("اللاعب غير موجود")
+        if old_type == new_type:
+            raise ValueError("اختر نوع مختلف عن الحالي")
+        t = conn.execute("SELECT active FROM sub_types WHERE name=?", (new_type,)).fetchone()
+        if t is None:
+            raise ValueError("نوع الاشتراك غير صحيح")
+        if not t["active"]:
+            raise ValueError("النوع الجديد موقوف")
+        count = conn.execute("SELECT COUNT(*) FROM subscriptions WHERE member_id=? AND sub_type=?",
+                             (member_id, old_type)).fetchone()[0]
+        if count == 0:
+            raise ValueError("اللاعب ما عنده اشتراك من هالنوع")
+        if conn.execute("SELECT 1 FROM subscriptions WHERE member_id=? AND sub_type=?",
+                        (member_id, new_type)).fetchone():
+            raise ValueError(f"اللاعب عنده اشتراك «{new_type}» أصلاً، ما بينفع ندمج النوعين")
+        conn.execute("UPDATE subscriptions SET sub_type=? WHERE member_id=? AND sub_type=?",
+                     (new_type, member_id, old_type))
+    return count
+
+
 # ---------------------------------------------------------------- أدوات داخلية
+def _clean_note(note):
+    note = (note or "").strip()
+    if len(note) > MAX_NOTE_LEN:
+        raise ValueError(f"الملاحظة طويلة (أقصى شي {MAX_NOTE_LEN} حرف)")
+    return note
+
+
+def _note_of(m):
+    return (m["note"] if "note" in m.keys() else None) or ""
+
+
 def _next_device_uid(conn, taken=()):
     """رقم اللاعب التالي (من 100 وطالع). taken = أرقام مستخدمة على الجهاز مش مسجلة بالقاعدة."""
     row = conn.execute(
@@ -233,8 +408,10 @@ def _add_subscription(conn, member_id, sub_type, days, price, paid):
     """
     يضيف اشتراك من نوع معين. لكل نوع تاريخ انتهاء مستقل: إذا اللاعب عنده نفس النوع وهو لسا ساري
     بيكمل بعده، وإلا بيبدأ من اليوم. is_renewal = اللاعب كان عنده هالنوع من قبل.
+    النوع لازم يكون موجود بجدول الأنواع، والنوع الموقوف بيقبل التجديد بس (مش لاعب جديد عليه).
     """
-    if sub_type not in SUB_TYPES:
+    t = conn.execute("SELECT active FROM sub_types WHERE name=?", (sub_type,)).fetchone()
+    if t is None:
         raise ValueError("نوع الاشتراك غير صحيح")
     if days <= 0:
         raise ValueError("المدة لازم تكون أكبر من صفر")
@@ -245,6 +422,8 @@ def _add_subscription(conn, member_id, sub_type, days, price, paid):
         "SELECT end_date FROM subscriptions WHERE member_id=? AND sub_type=? "
         "ORDER BY end_date DESC, id DESC LIMIT 1", (member_id, sub_type)
     ).fetchone()
+    if not t["active"] and last is None:
+        raise ValueError(f"نوع الاشتراك «{sub_type}» موقوف")
     start = today
     if last and date.fromisoformat(last["end_date"]) > today:
         start = date.fromisoformat(last["end_date"])        # لسا ساري: التجديد بيكمل بعده
@@ -273,6 +452,7 @@ def _member_status(conn, m):
     active: في نوع واحد ساري على الأقل (يعني بيقدر يدخل).
     days_left / min_days_left: أكبر / أصغر عدد أيام متبقية بين الأنواع السارية.
     sub_type: الأنواع السارية مفصولة بـ " + " (أو آخر نوع إذا كلها منتهية).
+    note: ملاحظة اللاعب (بتظهر على الشاشة لما يبصم).
     """
     rows = conn.execute(
         "SELECT * FROM subscriptions WHERE member_id=? ORDER BY end_date DESC, id DESC", (m["id"],)
@@ -297,12 +477,13 @@ def _member_status(conn, m):
                      "end_date": r["end_date"],
                      "last_day": (end - timedelta(days=1)).isoformat(),
                      "days_left": max(left, 0), "active": left > 0})
-    order = {t: i for i, t in enumerate(SUB_TYPES)}
-    subs.sort(key=lambda x: (not x["active"], order.get(x["sub_type"], 99)))
+    order = _type_order(conn)
+    subs.sort(key=lambda x: (not x["active"], order.get(x["sub_type"], 9999)))
     active = [x for x in subs if x["active"]]
 
     info = {
         "id": m["id"], "name": m["name"], "phone": m["phone"], "gender": m["gender"],
+        "note": _note_of(m),
         "device_uid": m["device_uid"], "created_at": m["created_at"],
         "subs": subs, "sub_type": None, "start_date": None, "end_date": None,
         "days_left": 0, "min_days_left": 0, "active": bool(active),
@@ -337,19 +518,21 @@ def peek_next_staff_uid(taken=()):
 
 
 def add_member(name, phone, sub_type=None, days=None, price=None, paid=None, device_uid=None,
-               gender=None, subscriptions=None):
+               gender=None, subscriptions=None, note=""):
     """
     يسجل لاعب جديد + اشتراكاته + دفعاته. يرجع member_id و device_uid.
     اشتراك واحد: sub_type, days, price, paid.
     أكثر من نوع: subscriptions=[{"sub_type": "حديد", "days": 30, "price": 50, "paid": 50}, ...]
     كل نوع إله مدته وسعره ودفعته. إذا أي اشتراك فيه خطأ بتنلغي العملية كلها.
     device_uid: إذا انعطى (من peek_next_device_uid) بنستخدمه، وإلا بنولّد رقم تلقائي.
+    note: ملاحظة عن اللاعب بتظهر كل ما يبصم.
     """
     name = name.strip()
     if not name:
         raise ValueError("الاسم مطلوب")
     if gender is not None and gender not in GENDERS:
         raise ValueError("الجنس لازم يكون ذكر أو أنثى")
+    note = _clean_note(note)
     if subscriptions is None:
         if None in (sub_type, days, price, paid):
             raise ValueError("بيانات الاشتراك ناقصة")
@@ -362,9 +545,9 @@ def add_member(name, phone, sub_type=None, days=None, price=None, paid=None, dev
     with db() as conn:
         uid = device_uid if device_uid is not None else _next_device_uid(conn)
         cur = conn.execute(
-            "INSERT INTO members (name, phone, gender, device_uid, created_at) "
-            "VALUES (?,?,?,?,?)",
-            (name, phone.strip(), gender, uid, _now().isoformat(sep=" ")),
+            "INSERT INTO members (name, phone, gender, note, device_uid, created_at) "
+            "VALUES (?,?,?,?,?,?)",
+            (name, phone.strip(), gender, note, uid, _now().isoformat(sep=" ")),
         )
         member_id = cur.lastrowid
         for x in subscriptions:
@@ -372,16 +555,18 @@ def add_member(name, phone, sub_type=None, days=None, price=None, paid=None, dev
     return {"member_id": member_id, "device_uid": uid}
 
 
-def renew_subscription(member_id, days, price, paid, sub_type=None, pay_old=0):
+def renew_subscription(member_id, days, price, paid, sub_type=None, pay_old=0, note=None):
     """
     تجديد نوع اشتراك، أو إضافة نوع جديد للاعب (مثلاً عنده حديد وبدك تضيف ايروبيك).
     - نفس النوع وهو ساري: بيكمل بعد تاريخ انتهائه. نفس النوع وهو منتهي: بيبدأ من اليوم.
     - نوع جديد: بيبدأ من اليوم وبنحسبه اشتراك جديد (مش تجديد).
     sub_type=None: آخر نوع اشترك فيه اللاعب.
     pay_old: دفعة اختيارية على المتبقي القديم، بتنحسب بنفس العملية (يا كلها يا ولا شي).
+    note: إذا انعطت (حتى فاضية) بتستبدل ملاحظة اللاعب بنفس العملية. None = بدون تغيير.
     """
     if pay_old < 0:
         raise ValueError("المبلغ لا يمكن أن يكون سالباً")
+    note = None if note is None else _clean_note(note)
     with db() as conn:
         m = conn.execute("SELECT * FROM members WHERE id=?", (member_id,)).fetchone()
         if not m:
@@ -394,12 +579,18 @@ def renew_subscription(member_id, days, price, paid, sub_type=None, pay_old=0):
                 "SELECT sub_type FROM subscriptions WHERE member_id=? "
                 "ORDER BY end_date DESC, id DESC LIMIT 1", (member_id,)
             ).fetchone()
-            sub_type = last["sub_type"] if last else SUB_TYPES[0]
+            sub_type = last["sub_type"] if last else (list_sub_types_conn(conn) or [SUB_TYPES[0]])[0]
         if pay_old > 0:
             _pay_remaining(conn, member_id, pay_old)      # الدفعة القديمة أول (على الاشتراكات القديمة)
         _, start, end, is_renewal = _add_subscription(conn, member_id, sub_type, days, price, paid)
+        if note is not None:
+            conn.execute("UPDATE members SET note=? WHERE id=?", (note, member_id))
     return {"start_date": start.isoformat(), "end_date": end.isoformat(),
             "is_renewal": is_renewal, "sub_type": sub_type}
+
+
+def list_sub_types_conn(conn):
+    return [r["name"] for r in conn.execute("SELECT name FROM sub_types WHERE active=1 ORDER BY sort_order, id")]
 
 
 def _pay_remaining(conn, member_id, amount):
@@ -431,14 +622,21 @@ def pay_remaining(member_id, amount):
         _pay_remaining(conn, member_id, amount)
 
 
-def update_member(member_id, name, phone=""):
-    """تعديل اسم اللاعب ورقم هاتفه. (القسم/الجنس ثابت عشان ما ينتقل اللاعب بين القسمين بالغلط.)"""
+def update_member(member_id, name, phone="", note=None):
+    """
+    تعديل اسم اللاعب ورقم هاتفه وملاحظته (note=None: بدون تغيير الملاحظة).
+    (القسم/الجنس ثابت عشان ما ينتقل اللاعب بين القسمين بالغلط.)
+    """
     name = name.strip()
     if not name:
         raise ValueError("الاسم مطلوب")
     with db() as conn:
-        cur = conn.execute("UPDATE members SET name=?, phone=? WHERE id=?",
-                           (name, phone.strip(), member_id))
+        if note is None:
+            cur = conn.execute("UPDATE members SET name=?, phone=? WHERE id=?",
+                               (name, phone.strip(), member_id))
+        else:
+            cur = conn.execute("UPDATE members SET name=?, phone=?, note=? WHERE id=?",
+                               (name, phone.strip(), _clean_note(note), member_id))
         if cur.rowcount == 0:
             raise ValueError("اللاعب غير موجود")
 
@@ -594,10 +792,32 @@ def _staff_summary(conn, staff_id, day):
     }
 
 
+def attendance_log(day=None, gender=None, include_staff=False):
+    """
+    سجل البصمات ليوم معين بوقتها بالضبط (الأحدث أول): الاسم، النوع، الحالة (ساري/منتهي/غير معروف).
+    gender: لاعبين هالقسم بس (بدون الموظفين وبدون ما نكشف قسم ثاني). البصمات غير المعروفة بتظهر دايماً.
+    include_staff=True: بيضيف بصمات الموظفين (دخول/خروج). البصمات المكررة ما بتنسجل أصلاً.
+    """
+    day = (day or _today()).isoformat()
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT a.id, a.scanned_at, a.person_type, a.status, a.direction, a.device_uid, "
+            "COALESCE(m.name, s.name) AS name, m.gender AS gender, m.id AS member_id "
+            "FROM attendance a "
+            "LEFT JOIN members m ON a.person_type='member' AND m.id=a.person_id "
+            "LEFT JOIN staff s ON a.person_type='staff' AND s.id=a.person_id "
+            "WHERE a.scan_date=? AND (a.person_type='unknown' "
+            "OR (a.person_type='member' AND (? IS NULL OR m.gender=?)) "
+            "OR (a.person_type='staff' AND ?=1)) "
+            "ORDER BY a.scanned_at DESC, a.id DESC", (day, gender, gender, int(bool(include_staff)))
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
 def record_attendance(device_uid, timestamp=None):
     """
     يستدعى عند كل بصمة من الجهاز. يرجع نتيجة جاهزة للعرض:
-    {kind, name, status, days_left, remaining, duplicate, ...}
+    {kind, name, status, days_left, remaining, duplicate, note, ...}
     للموظف: direction = "in" (دخول) أو "out" (خروج) + worked_minutes + first_in.
     """
     ts = timestamp or _now()
@@ -605,7 +825,7 @@ def record_attendance(device_uid, timestamp=None):
     day = ts.date().isoformat()
     with db() as conn:
         result = {"kind": "unknown", "name": None, "status": "unknown",
-                  "days_left": 0, "remaining": 0, "duplicate": False,
+                  "days_left": 0, "remaining": 0, "duplicate": False, "note": "",
                   "member_id": None, "sub_type": None, "last_day": None,
                   "subs": [], "min_days_left": 0, "direction": None, "worked_minutes": 0, "first_in": None}
         person_type, person_id = "unknown", None
@@ -624,7 +844,7 @@ def record_attendance(device_uid, timestamp=None):
             result.update(kind="member", name=st["name"], days_left=st["days_left"],
                           min_days_left=st["min_days_left"], subs=st["subs"],
                           remaining=st["remaining"], member_id=m["id"],
-                          sub_type=st["sub_type"], last_day=last_day,
+                          sub_type=st["sub_type"], last_day=last_day, note=st["note"],
                           status="ok" if st["active"] else "expired")
         elif s:
             person_type, person_id = "staff", s["id"]

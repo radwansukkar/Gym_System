@@ -1,4 +1,4 @@
-"""gui/main_window.py - الشاشة الرئيسية: عرض البصمات + الأزرار الأربعة"""
+"""gui/main_window.py - الشاشة الرئيسية: عرض البصمات + الأزرار الستة"""
 import logging
 import queue
 import tkinter as tk
@@ -7,13 +7,16 @@ from tkinter import messagebox
 import db
 from gui import access
 from gui import common as C
+from gui.attendance_log import AttendanceLogWindow
 from gui.members_list import MembersListWindow
 from gui.register_member import RegisterMemberWindow
 from gui.renew import RenewWindow
 from gui.report_window import ReportWindow
 from gui.staff import StaffMenuWindow
+from gui.subscriptions import SubscriptionsWindow
 
 IDLE_RESET_MS = 8000       # بعد كم ميلي ثانية الشاشة بترجع لوضع الانتظار
+NOTE_IDLE_RESET_MS = 15000  # إذا في ملاحظة على الشاشة: وقت أطول عشان تنقرأ
 
 
 def days_phrase(n):
@@ -29,7 +32,8 @@ def days_phrase(n):
 class MainWindow:
     """
     الشاشة الرئيسية لقسم واحد (gender = "ذكر" / "أنثى") بعد تسجيل الدخول بكلمة سر القسم.
-    كل الشاشات (تسجيل، تجديد، قائمة، تقرير) بتشتغل على هالقسم بس. "تبديل القسم" بيرجع لشاشة الدخول.
+    كل الشاشات (تسجيل، تجديد، قائمة، سجل حضور، اشتراكات، تقرير) بتشتغل على هالقسم بس.
+    "تبديل القسم" بيرجع لشاشة الدخول.
     """
 
     def __init__(self, root, dev, gender):
@@ -40,14 +44,14 @@ class MainWindow:
         self._register_win = None
         self._staff_win = None
         self._report_win = None
-        self._wins = {}              # النوع (renew / members) -> النافذة
+        self._wins = {}              # النوع (renew / members / attendance / subs) -> النافذة
         self._fullscreen = False
 
         C.setup_styles(root)
         access.install_activity_tracking(root)
         root.title("نظام إدارة الجيم")
-        root.geometry("1000x700")
-        root.minsize(820, 600)
+        root.geometry("1100x720")
+        root.minsize(940, 600)
         root.configure(bg=C.COLORS["bg"])
         root.bind("<F11>", self._toggle_fullscreen)
         root.bind("<Escape>", lambda e: self._set_fullscreen(False))
@@ -101,6 +105,9 @@ class MainWindow:
         self.lbl_big = label(40, True)
         self.lbl_info = label(22)
         self.lbl_extra = label(22, True, pady=10)
+        # ملاحظة اللاعب: بطاقة صفرا ثابتة اللون (مش من ألوان الحالة) عشان تبين بوضوح، وبتختفي إذا ما في ملاحظة
+        self.lbl_note = tk.Label(inner, text="", font=C.font(24, True), fg="#2d3436", bg="#ffeaa7",
+                                 wraplength=840, justify="center", padx=20, pady=10)
 
     def _build_buttons(self):
         row = tk.Frame(self.root, bg=C.COLORS["bg"])
@@ -109,19 +116,22 @@ class MainWindow:
             ("تسجيل لاعب جديد", self._open_register),
             ("تجديد اشتراك", lambda: self._open_section_window("renew", RenewWindow)),
             ("قائمة اللاعبين", lambda: self._open_section_window("members", MembersListWindow)),
+            ("سجل الحضور", lambda: self._open_section_window("attendance", AttendanceLogWindow)),
+            ("الاشتراكات", lambda: self._open_section_window("subs", SubscriptionsWindow)),
             ("قائمة الموظفين", self._open_staff),
         ]
-        for i in range(4):
+        n = len(buttons)
+        for i in range(n):
             row.columnconfigure(i, weight=1, uniform="btn")
         # RTL: أول زر عالأيمن
         for i, (text, cmd) in enumerate(buttons):
-            tk.Button(row, text=text, command=cmd, font=C.font(14, True),
+            tk.Button(row, text=text, command=cmd, font=C.font(13, True),
                       bg=C.COLORS["btn"], fg="white", activebackground=C.COLORS["btn_active"],
                       activeforeground="white", relief="flat", cursor="hand2", height=2,
-                      ).grid(row=0, column=3 - i, sticky="ew", padx=4)
+                      ).grid(row=0, column=n - 1 - i, sticky="ew", padx=3)
 
     # ---------------------------------------------------------------- عرض البطاقة
-    def _show(self, color, title="", name="", big="", info="", extra="", big_size=40):
+    def _show(self, color, title="", name="", big="", info="", extra="", big_size=40, note=""):
         for w in self._card_widgets:
             w.configure(bg=color)
         self.lbl_title.config(text=title)
@@ -129,14 +139,20 @@ class MainWindow:
         self.lbl_big.config(text=big, font=C.font(big_size, True))
         self.lbl_info.config(text=info)
         self.lbl_extra.config(text=extra)
+        if note:
+            size = 24 if len(note) <= 60 else 20 if len(note) <= 150 else 16     # الملاحظة الطويلة بخط أصغر
+            self.lbl_note.config(text=f"ملاحظة: {note}", font=C.font(size, True))
+            self.lbl_note.pack(pady=(14, 4))
+        else:
+            self.lbl_note.pack_forget()
 
     def _show_idle(self):
         self._show(C.COLORS["idle"], title="بانتظار البصمة", info="ضع إصبعك على جهاز البصمة")
 
-    def _schedule_idle(self):
+    def _schedule_idle(self, ms=IDLE_RESET_MS):
         if self._reset_timer:
             self.root.after_cancel(self._reset_timer)
-        self._reset_timer = self.root.after(IDLE_RESET_MS, self._show_idle)
+        self._reset_timer = self.root.after(ms, self._show_idle)
 
     def _set_status(self, connected, message):
         if connected is None:
@@ -171,6 +187,7 @@ class MainWindow:
     def _on_scan(self, uid, ts):
         r = db.record_attendance(uid, ts)
         note = "  (بصمة مكررة، ما انسجل حضور جديد)" if r["duplicate"] else ""
+        member_note = r.get("note") or ""
 
         if r["kind"] == "staff":
             C.play_sound("ok")
@@ -204,7 +221,7 @@ class MainWindow:
                 C.COLORS["warn"] if warn else C.COLORS["ok"],
                 title=("⚠ الاشتراك على وشك الانتهاء" if len(subs) == 1 else "⚠ في اشتراك على وشك الانتهاء") if warn
                 else "✔ الاشتراك ساري",
-                name=r["name"], big=big, info=info, extra=extra, big_size=size)
+                name=r["name"], big=big, info=info, extra=extra, big_size=size, note=member_note)
 
         elif r["kind"] == "member":      # كل الأنواع منتهية
             C.play_sound("bad")
@@ -217,13 +234,13 @@ class MainWindow:
             else:
                 info = "ما عنده اشتراك"
             self._show(C.COLORS["bad"], title="✖ الاشتراك منتهي", name=r["name"],
-                       big="لازم يجدد الاشتراك", info=info + note, extra=extra)
+                       big="لازم يجدد الاشتراك", info=info + note, extra=extra, note=member_note)
 
         else:                            # بصمة غير معروفة
             C.play_sound("bad")
             self._show(C.COLORS["bad"], title="✖ بصمة غير معروفة", name="غير مسجّل",
                        info=f"رقم المستخدم على الجهاز: {uid}{note}")
-        self._schedule_idle()
+        self._schedule_idle(NOTE_IDLE_RESET_MS if member_note else IDLE_RESET_MS)
 
     # ---------------------------------------------------------------- الأزرار
     def _open_register(self):
@@ -249,7 +266,7 @@ class MainWindow:
         self._staff_win = StaffMenuWindow(self.root, self.dev)
 
     def _open_section_window(self, kind, factory):
-        """تجديد / قائمة اللاعبين لقسم الجلسة: بدون أسئلة، لأنو الدخول انعمل بالأول."""
+        """تجديد / قائمة اللاعبين / سجل الحضور / الاشتراكات لقسم الجلسة: بدون أسئلة، لأنو الدخول انعمل بالأول."""
         win = self._wins.get(kind)
         if win is not None and win.winfo_exists():
             win.lift()

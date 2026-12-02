@@ -1,6 +1,8 @@
-"""gui/register_member.py - شاشة تسجيل لاعب جديد (بيانات + اشتراك أو أكتر + دفع + بصمة)
+"""gui/register_member.py - شاشة تسجيل لاعب جديد (بيانات + اشتراك أو أكتر + دفع + بصمة + ملاحظة)
 
 اللاعب ممكن يشترك بأكثر من نوع (حديد + ايروبيك...) ولكل نوع مدته وسعره ودفعته.
+أنواع الاشتراك بتنقرأ من قاعدة البيانات (بتنضاف وبتتعدّل من زر "الاشتراكات").
+الملاحظة (اختيارية) بتظهر على الشاشة كل ما اللاعب يبصم.
 """
 import tkinter as tk
 from tkinter import messagebox, ttk
@@ -20,22 +22,25 @@ class RegisterMemberWindow(tk.Toplevel):
         self.dev = dev
         self.gender = gender                  # قسم الجلسة (ذكر / أنثى): ما بيتغير بالتسجيل
         self.busy = False
+        self.types = db.list_sub_types()      # الأنواع المفعّلة (بتتحدّث كل ما انفتحت الشاشة)
 
         self.title("تسجيل لاعب جديد")
         self.configure(bg=C.COLORS["bg"], padx=24, pady=16)
         self.resizable(False, False)
-        C.center_on(self, parent, 700, 740)
+        # الطول بيزيد مع عدد الأنواع (والشاشة الصغيرة بتصغّره تلقائياً)
+        C.center_on(self, parent, 700, 790 + 46 * max(len(self.types) - 3, 0))
         self.transient(parent)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
         self.name_var = tk.StringVar()
         self.phone_var = tk.StringVar()
+        self.note_var = tk.StringVar()
         self.total_var = tk.StringVar(value="—")
         # لكل نوع اشتراك: تفعيل + مدة + سعر + مدفوع + متبقي
         self.rows = {t: {"on": tk.BooleanVar(value=False), "days": tk.StringVar(value="30"),
                          "price": tk.StringVar(), "paid": tk.StringVar(),
                          "rest": tk.StringVar(value="—"), "widgets": []}
-                     for t in db.SUB_TYPES}
+                     for t in self.types}
 
         self._build()
         for row in self.rows.values():
@@ -88,6 +93,7 @@ class RegisterMemberWindow(tk.Toplevel):
         self.name_entry = row(0, "الاسم", entry(self.name_var))
         row(1, "القسم", section_label(form))
         row(2, "رقم الهاتف", entry(self.phone_var))
+        row(3, "ملاحظة (بتظهر عند البصمة)", entry(self.note_var))
 
         # --- جدول الاشتراكات (عمود النوع عالأيمن)
         tk.Label(self, text="الاشتراكات (فعّل نوع أو أكتر، ولكل نوع مدته وسعره)",
@@ -98,7 +104,7 @@ class RegisterMemberWindow(tk.Toplevel):
         for i, h in enumerate(headers):
             tk.Label(table, text=h, font=C.font(11, True), bg=C.COLORS["panel"],
                      fg=C.COLORS["muted"]).grid(row=0, column=4 - i, padx=6, pady=(0, 4))
-        for r, sub_type in enumerate(db.SUB_TYPES, start=1):
+        for r, sub_type in enumerate(self.types, start=1):
             self._build_type_row(table, r, sub_type)
 
         tk.Label(self, text="إجمالي المتبقي", font=C.font(13, True), bg=bg, fg=text
@@ -112,7 +118,7 @@ class RegisterMemberWindow(tk.Toplevel):
         check = tk.Checkbutton(table, text=sub_type, variable=row["on"], font=C.font(13, True),
                                bg=panel, fg=C.COLORS["text"], selectcolor=C.COLORS["bg"],
                                activebackground=panel, activeforeground=C.COLORS["text"],
-                               cursor="hand2", anchor="e", width=9,
+                               cursor="hand2", anchor="e", width=12,
                                command=lambda t=sub_type: self._toggle(t))
         check.grid(row=r, column=4, padx=6, pady=5, sticky="e")
         days = ttk.Combobox(table, textvariable=row["days"], values=DURATIONS, width=7,
@@ -164,6 +170,9 @@ class RegisterMemberWindow(tk.Toplevel):
         name = self.name_var.get().strip()
         if not name:
             raise ValueError("اكتب اسم اللاعب")
+        note = self.note_var.get().strip()
+        if len(note) > db.MAX_NOTE_LEN:
+            raise ValueError(f"الملاحظة طويلة (أقصى شي {db.MAX_NOTE_LEN} حرف)")
         subs = []
         for sub_type, row in self.rows.items():
             if not row["on"].get():
@@ -180,7 +189,7 @@ class RegisterMemberWindow(tk.Toplevel):
         if not subs:
             raise ValueError("اختر نوع اشتراك واحد على الأقل")
         return dict(name=name, gender=self.gender, phone=self.phone_var.get().strip(),
-                    subscriptions=subs)
+                    subscriptions=subs, note=note)
 
     def _set_busy(self, busy, message=""):
         self.busy = busy
