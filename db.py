@@ -699,6 +699,42 @@ def member_history(member_id):
         return [dict(r) | {"remaining": r["price"] - r["paid"]} for r in rows]
 
 
+def _member_delete_summary(conn, member_id):
+    m = conn.execute("SELECT * FROM members WHERE id=?", (member_id,)).fetchone()
+    if not m:
+        raise ValueError("اللاعب غير موجود")
+    subs = conn.execute("SELECT COUNT(*) FROM subscriptions WHERE member_id=?", (member_id,)).fetchone()[0]
+    paid = conn.execute(
+        "SELECT COALESCE(SUM(p.amount),0) FROM payments p JOIN subscriptions s ON s.id=p.subscription_id "
+        "WHERE s.member_id=?", (member_id,)).fetchone()[0]
+    att = conn.execute("SELECT COUNT(*) FROM attendance WHERE person_type='member' AND person_id=?",
+                       (member_id,)).fetchone()[0]
+    return {"name": m["name"], "device_uid": m["device_uid"], "subscriptions": subs, "paid": paid,
+            "attendance": att}
+
+
+def member_delete_summary(member_id):
+    """شو بينحذف مع اللاعب (للتأكيد قبل الحذف): الاسم، رقم الجهاز، عدد الاشتراكات، مجموع الدفعات، سجلات الحضور."""
+    with db() as conn:
+        return _member_delete_summary(conn, member_id)
+
+
+def delete_member(member_id):
+    """
+    حذف لاعب نهائياً مع كل اشتراكاته ودفعاته وسجلات حضوره (بنفس العملية: يا كلها يا ولا شي).
+    تنبيه: دفعاته بتنحذف كمان من التقارير والحسابات القديمة. حذف بصمته من الجهاز بتم من الواجهة.
+    بيرجع ملخص اللي انحذف.
+    """
+    with db() as conn:
+        summary = _member_delete_summary(conn, member_id)
+        conn.execute("DELETE FROM payments WHERE subscription_id IN "
+                     "(SELECT id FROM subscriptions WHERE member_id=?)", (member_id,))
+        conn.execute("DELETE FROM subscriptions WHERE member_id=?", (member_id,))
+        conn.execute("DELETE FROM attendance WHERE person_type='member' AND person_id=?", (member_id,))
+        conn.execute("DELETE FROM members WHERE id=?", (member_id,))
+    return summary
+
+
 # ---------------------------------------------------------------- الموظفين
 def add_staff(name, phone="", job_title="", device_uid=None):
     name = name.strip()
@@ -1005,6 +1041,23 @@ def backup_db():
         dst.close()
         src.close()
     _prune_backups()
+    return target
+
+
+def backup_named(label):
+    """
+    نسخة احتياطية إضافية باسم خاص (مثلاً قبل حذف لاعب): label_تاريخ_وقت.db. ما بتنحذف مع تقليم النسخ
+    اليومية (gym_*.db)، فاحذفها بإيدك لما ما تعود تحتاجها. يرجع المسار.
+    """
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    target = os.path.join(BACKUP_DIR, f"{label}_{_now():%Y%m%d_%H%M%S}.db")
+    src = sqlite3.connect(DB_PATH)
+    dst = sqlite3.connect(target)
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
     return target
 
 

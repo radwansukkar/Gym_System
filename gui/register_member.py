@@ -1,8 +1,8 @@
 """gui/register_member.py - شاشة تسجيل لاعب جديد (بيانات + اشتراك أو أكتر + دفع + بصمة + ملاحظة)
 
-اللاعب ممكن يشترك بأكثر من نوع (حديد + ايروبيك...) ولكل نوع مدته وسعره ودفعته.
-أنواع الاشتراك بتنقرأ من قاعدة البيانات (بتنضاف وبتتعدّل من زر "الاشتراكات").
-الملاحظة (اختيارية) بتظهر على الشاشة كل ما اللاعب يبصم.
+نوع الاشتراك بيتختار من قائمة منسدلة (متل التجديد): بتختار نوع فبينضاف سطر إله (مدة، سعر، مدفوع)،
+وبتقدر تضيف أكتر من نوع وتشيل أي واحد. الأنواع بتنقرأ من قاعدة البيانات (زر "الاشتراكات" بيضيفها).
+الجدول فيه تمرير، فمهما كثرت الأنواع ما بيضيع شي. الملاحظة (اختيارية) بتظهر كل ما اللاعب يبصم.
 """
 import tkinter as tk
 from tkinter import messagebox, ttk
@@ -12,8 +12,8 @@ from device import DeviceError
 from gui import common as C
 
 DURATIONS = ("30", "90", "180", "365")          # اقتراحات للمدة (بتقدر تكتب أي رقم)
-DISABLED_BG = "#7f8c8d"
 SECTION_COLORS = {"ذكر": "#0984e3", "أنثى": "#c2185b"}
+TABLE_HEIGHT = 250                               # ارتفاع جدول الأنواع (بعده بيصير فيه تمرير)
 
 
 class RegisterMemberWindow(tk.Toplevel):
@@ -27,25 +27,20 @@ class RegisterMemberWindow(tk.Toplevel):
         self.title("تسجيل لاعب جديد")
         self.configure(bg=C.COLORS["bg"], padx=24, pady=16)
         self.resizable(False, False)
-        # الطول بيزيد مع عدد الأنواع (والشاشة الصغيرة بتصغّره تلقائياً)
-        C.center_on(self, parent, 700, 790 + 46 * max(len(self.types) - 3, 0))
+        C.center_on(self, parent, 800, 830)
         self.transient(parent)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
         self.name_var = tk.StringVar()
         self.phone_var = tk.StringVar()
         self.note_var = tk.StringVar()
+        self.pick_var = tk.StringVar()
         self.total_var = tk.StringVar(value="—")
-        # لكل نوع اشتراك: تفعيل + مدة + سعر + مدفوع + متبقي
-        self.rows = {t: {"on": tk.BooleanVar(value=False), "days": tk.StringVar(value="30"),
-                         "price": tk.StringVar(), "paid": tk.StringVar(),
-                         "rest": tk.StringVar(value="—"), "widgets": []}
-                     for t in self.types}
+        self.rows = {}                        # نوع -> {days, price, paid, rest, widgets}
+        self._next_row = 1                    # رقم السطر التالي بالجدول (0 = العناوين)
+        self._scroll_job = None
 
         self._build()
-        for row in self.rows.values():
-            for key in ("price", "paid"):
-                row[key].trace_add("write", self._update_remaining)
         self.name_entry.focus_set()
         self.bind("<Escape>", lambda e: self._on_close())
 
@@ -70,6 +65,10 @@ class RegisterMemberWindow(tk.Toplevel):
         self.lbl_state = tk.Label(self, text="", font=C.font(12, True), bg=bg, fg="#fbc531",
                                   wraplength=620, justify="center")
         self.lbl_state.pack(side="bottom", pady=(8, 0), fill="x")
+        tk.Label(self, textvariable=self.total_var, font=C.font(18, True), bg=bg, fg="#fbc531"
+                 ).pack(side="bottom", anchor="e")
+        tk.Label(self, text="إجمالي المتبقي", font=C.font(13, True), bg=bg, fg=text
+                 ).pack(side="bottom", anchor="e", pady=(8, 0))
 
         # --- بيانات اللاعب
         form = tk.Frame(self, bg=bg)
@@ -95,67 +94,118 @@ class RegisterMemberWindow(tk.Toplevel):
         row(2, "رقم الهاتف", entry(self.phone_var))
         row(3, "ملاحظة (بتظهر عند البصمة)", entry(self.note_var))
 
-        # --- جدول الاشتراكات (عمود النوع عالأيمن)
-        tk.Label(self, text="الاشتراكات (فعّل نوع أو أكتر، ولكل نوع مدته وسعره)",
-                 font=C.font(13, True), bg=bg, fg=text).pack(anchor="e", pady=(12, 4))
-        table = tk.Frame(self, bg=C.COLORS["panel"], padx=10, pady=8)
-        table.pack(fill="x")
+        # --- اختيار نوع الاشتراك (قائمة منسدلة)
+        picker = tk.Frame(self, bg=bg)
+        picker.pack(fill="x", pady=(14, 6))
+        tk.Label(picker, text="نوع الاشتراك", font=C.font(13, True), bg=bg, fg=text).pack(side="right")
+        self.type_combo = ttk.Combobox(picker, textvariable=self.pick_var, values=self.types,
+                                       state="readonly", font=C.font(14), justify="right", width=20)
+        self.type_combo.pack(side="right", padx=10)
+        self.type_combo.bind("<<ComboboxSelected>>", lambda e: self._add_from_picker())
+        tk.Label(picker, text="(بتقدر تضيف أكتر من نوع)", font=C.font(11), bg=bg,
+                 fg=C.COLORS["muted"]).pack(side="right", padx=6)
+
+        # --- جدول الأنواع المختارة (مع تمرير)
+        holder = tk.Frame(self, bg=C.COLORS["panel"])
+        holder.pack(fill="x")
+        self.canvas = tk.Canvas(holder, bg=C.COLORS["panel"], highlightthickness=0, height=TABLE_HEIGHT)
+        scroll = tk.Scrollbar(holder, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="left", fill="y")
+        self.canvas.pack(side="right", fill="both", expand=True)
+        self.table = tk.Frame(self.canvas, bg=C.COLORS["panel"], padx=10, pady=8)
+        self._table_win = self.canvas.create_window((0, 0), window=self.table, anchor="ne")
+        self.canvas.bind("<Configure>", lambda e: self.canvas.coords(self._table_win, e.width, 0))
+        self.table.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.canvas.bind("<Enter>", lambda e: self.canvas.bind_all("<MouseWheel>", self._wheel))
+        self.canvas.bind("<Leave>", lambda e: self.canvas.unbind_all("<MouseWheel>"))
+
         headers = ["النوع", "المدة (أيام)", "السعر", "المدفوع", "المتبقي"]
         for i, h in enumerate(headers):
-            tk.Label(table, text=h, font=C.font(11, True), bg=C.COLORS["panel"],
-                     fg=C.COLORS["muted"]).grid(row=0, column=4 - i, padx=6, pady=(0, 4))
-        for r, sub_type in enumerate(self.types, start=1):
-            self._build_type_row(table, r, sub_type)
+            tk.Label(self.table, text=h, font=C.font(11, True), bg=C.COLORS["panel"],
+                     fg=C.COLORS["muted"]).grid(row=0, column=4 - i, padx=6, pady=(0, 4),
+                                                sticky="e" if i == 0 else "")
 
-        tk.Label(self, text="إجمالي المتبقي", font=C.font(13, True), bg=bg, fg=text
-                 ).pack(anchor="e", pady=(10, 0))
-        tk.Label(self, textvariable=self.total_var, font=C.font(18, True), bg=bg, fg="#fbc531"
-                 ).pack(anchor="e")
+    def _wheel(self, event):
+        bbox = self.canvas.bbox("all")
+        if bbox and bbox[3] - bbox[1] > self.canvas.winfo_height():
+            self.canvas.yview_scroll(int(-event.delta / 120), "units")
 
-    def _build_type_row(self, table, r, sub_type):
+    # ------------------------------------------------------------ أسطر الأنواع
+    def _refresh_picker(self):
+        """القائمة بتعرض الأنواع اللي لسا ما انضافت."""
+        self.type_combo.config(values=[t for t in self.types if t not in self.rows])
+        self.pick_var.set("")
+
+    def _add_from_picker(self):
+        sub_type = self.pick_var.get()
+        if sub_type and sub_type not in self.rows:
+            self._add_type_row(sub_type)
+
+    def _add_type_row(self, sub_type):
         panel = C.COLORS["panel"]
-        row = self.rows[sub_type]
-        check = tk.Checkbutton(table, text=sub_type, variable=row["on"], font=C.font(13, True),
-                               bg=panel, fg=C.COLORS["text"], selectcolor=C.COLORS["bg"],
-                               activebackground=panel, activeforeground=C.COLORS["text"],
-                               cursor="hand2", anchor="e", width=12,
-                               command=lambda t=sub_type: self._toggle(t))
-        check.grid(row=r, column=4, padx=6, pady=5, sticky="e")
-        days = ttk.Combobox(table, textvariable=row["days"], values=DURATIONS, width=7,
+        r = self._next_row
+        self._next_row += 1
+        row = {"days": tk.StringVar(value="30"), "price": tk.StringVar(), "paid": tk.StringVar(),
+               "rest": tk.StringVar(value="—"), "widgets": []}
+        for key in ("price", "paid"):
+            row[key].trace_add("write", self._update_remaining)
+        label = tk.Label(self.table, text=sub_type, font=C.font(13, True), bg=panel, fg=C.COLORS["text"],
+                         anchor="e", width=11)
+        days = ttk.Combobox(self.table, textvariable=row["days"], values=DURATIONS, width=6,
                             font=C.font(12), justify="center")
-        price = tk.Entry(table, textvariable=row["price"], font=C.font(13), justify="center",
-                         relief="flat", width=9)
-        paid = tk.Entry(table, textvariable=row["paid"], font=C.font(13), justify="center",
-                        relief="flat", width=9)
-        for col, w in ((3, days), (2, price), (1, paid)):
-            w.grid(row=r, column=col, padx=6, pady=5)
-        tk.Label(table, textvariable=row["rest"], font=C.font(13, True), bg=panel, fg="#fbc531",
-                 width=8).grid(row=r, column=0, padx=6, pady=5)
-        row["widgets"] = [days, price, paid]
-        self._set_row_enabled(sub_type, False)
-
-    # ------------------------------------------------------------ منطق
-    def _set_row_enabled(self, sub_type, enabled):
-        days, price, paid = self.rows[sub_type]["widgets"]
-        days.config(state="normal" if enabled else "disabled")
-        for w in (price, paid):
-            w.config(state="normal" if enabled else "disabled", disabledbackground=DISABLED_BG,
-                     bg="white")
-
-    def _toggle(self, sub_type):
-        on = self.rows[sub_type]["on"].get()
-        self._set_row_enabled(sub_type, on)
-        if on:
-            self.rows[sub_type]["widgets"][1].focus_set()       # بيروح عالسعر
+        price = tk.Entry(self.table, textvariable=row["price"], font=C.font(13), justify="center",
+                         relief="flat", width=8)
+        paid = tk.Entry(self.table, textvariable=row["paid"], font=C.font(13), justify="center",
+                        relief="flat", width=8)
+        rest = tk.Label(self.table, textvariable=row["rest"], font=C.font(13, True), bg=panel,
+                        fg="#fbc531", width=7)
+        remove = tk.Button(self.table, text="✕", command=lambda t=sub_type: self._remove_type_row(t),
+                           font=C.font(11, True), bg=C.COLORS["bad"], fg="white", relief="flat",
+                           cursor="hand2", width=2)
+        label.grid(row=r, column=4, padx=6, pady=5, sticky="e")
+        days.grid(row=r, column=3, padx=6, pady=5)
+        price.grid(row=r, column=2, padx=6, pady=5)
+        paid.grid(row=r, column=1, padx=6, pady=5)
+        rest.grid(row=r, column=0, padx=6, pady=5)
+        remove.grid(row=r, column=5, padx=(10, 0), pady=5)
+        row["widgets"] = [label, days, price, paid, rest, remove]
+        self.rows[sub_type] = row
+        self._refresh_picker()
+        price.focus_set()                                     # بيروح عالسعر
+        self._cancel_scroll_job()
+        self._scroll_job = self.after(50, self._scroll_to_end)  # بينزل للسطر الجديد إذا الجدول طويل
         self._update_remaining()
 
+    def _scroll_to_end(self):
+        self._scroll_job = None
+        self.canvas.yview_moveto(1.0)
+
+    def _cancel_scroll_job(self):
+        job = getattr(self, "_scroll_job", None)
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except tk.TclError:
+                pass
+            self._scroll_job = None
+
+    def destroy(self):
+        self._cancel_scroll_job()           # ما بنخلي مؤقّت شغّال بعد إغلاق النافذة
+        super().destroy()
+
+    def _remove_type_row(self, sub_type):
+        row = self.rows.pop(sub_type, None)
+        if row:
+            for w in row["widgets"]:
+                w.destroy()
+        self._refresh_picker()
+        self._update_remaining()
+
+    # ------------------------------------------------------------ منطق
     def _update_remaining(self, *_):
-        total, valid, any_on = 0.0, True, False
-        for sub_type, row in self.rows.items():
-            if not row["on"].get():
-                row["rest"].set("—")
-                continue
-            any_on = True
+        total, valid = 0.0, True
+        for row in self.rows.values():
             try:
                 price = C.parse_number(row["price"].get(), "السعر")
                 paid = C.parse_number(row["paid"].get() or "0", "المدفوع")
@@ -164,7 +214,7 @@ class RegisterMemberWindow(tk.Toplevel):
             except ValueError:
                 row["rest"].set("—")
                 valid = False
-        self.total_var.set(C.fmt_money(total) if any_on and valid else "—")
+        self.total_var.set(C.fmt_money(total) if self.rows and valid else "—")
 
     def _collect(self):
         name = self.name_var.get().strip()
@@ -174,8 +224,9 @@ class RegisterMemberWindow(tk.Toplevel):
         if len(note) > db.MAX_NOTE_LEN:
             raise ValueError(f"الملاحظة طويلة (أقصى شي {db.MAX_NOTE_LEN} حرف)")
         subs = []
-        for sub_type, row in self.rows.items():
-            if not row["on"].get():
+        for sub_type in self.types:                           # بترتيب الأنواع المعروف
+            row = self.rows.get(sub_type)
+            if row is None:
                 continue
             try:
                 days = C.parse_number(row["days"].get(), "المدة", integer=True, minimum=1)
@@ -187,7 +238,7 @@ class RegisterMemberWindow(tk.Toplevel):
                 raise ValueError(f"{sub_type}: {e}") from None
             subs.append({"sub_type": sub_type, "days": days, "price": price, "paid": paid})
         if not subs:
-            raise ValueError("اختر نوع اشتراك واحد على الأقل")
+            raise ValueError("اختر نوع اشتراك واحد على الأقل من القائمة")
         return dict(name=name, gender=self.gender, phone=self.phone_var.get().strip(),
                     subscriptions=subs, note=note)
 
@@ -233,9 +284,11 @@ class RegisterMemberWindow(tk.Toplevel):
             return
         messagebox.showinfo("تم", f"تم تسجيل «{name}» بنجاح\nرقمه على الجهاز: {result['device_uid']}",
                             parent=self)
+        self.canvas.unbind_all("<MouseWheel>")
         self.destroy()
 
     def _on_close(self):
         if self.busy:
             return          # ما بنسكر النافذة أثناء تسجيل البصمة
+        self.canvas.unbind_all("<MouseWheel>")
         self.destroy()

@@ -161,6 +161,44 @@ mixed = db.add_member("مختلط", "9", gender="ذكر", subscriptions=[
     {"sub_type": "حديد", "days": 30, "price": 1, "paid": 1}])["member_id"]
 assert [x["sub_type"] for x in db.get_member(mixed)["subs"]] == ["حديد", "بوكسينج", "كروس فت"]
 print("8) type order ok")
+
+# 8b) حذف لاعب نهائياً
+import glob, shutil
+db.BACKUP_DIR = "test_features_backups"
+victim = db.add_member("سيُحذف", "50", gender="ذكر", note="ملاحظة", subscriptions=[
+    {"sub_type": "حديد", "days": 30, "price": 100, "paid": 60}, {"sub_type": "بوكسينج", "days": 10, "price": 30, "paid": 30}])
+vid, vuid = victim["member_id"], victim["device_uid"]
+db.renew_subscription(vid, 30, 40, 40, sub_type="حديد")
+db.record_attendance(vuid, at(7, 0)); db.record_attendance(vuid, at(7, 2))      # الثانية مكررة (خلال 5 دقائق)
+keeper = db.add_member("بيضل", "51", "حديد", 30, 25, 25, gender="ذكر")["member_id"]
+db.record_attendance(db.get_member(keeper)["device_uid"], at(7, 10))
+sm = db.member_delete_summary(vid)
+assert sm == {"name": "سيُحذف", "device_uid": vuid, "subscriptions": 3, "paid": 130.0, "attendance": 1}, sm
+paid_before = db.daily_report()["total_paid"]
+n_members_before = len(db.search_members(""))
+bk = db.backup_named("before_delete_member")
+assert os.path.exists(bk) and os.path.basename(bk).startswith("before_delete_member_") and bk.endswith(".db")
+res = db.delete_member(vid)
+assert res == sm
+assert db.get_member(vid) is None and len(db.search_members("")) == n_members_before - 1
+assert "سيُحذف" not in [x["name"] for x in db.search_members("")]
+with db.db() as c:
+    assert c.execute("SELECT COUNT(*) FROM subscriptions WHERE member_id=?", (vid,)).fetchone()[0] == 0
+    assert c.execute("SELECT COUNT(*) FROM attendance WHERE person_type='member' AND person_id=?", (vid,)).fetchone()[0] == 0
+    # ما في دفعات يتيمة (بدون اشتراك)
+    assert c.execute("SELECT COUNT(*) FROM payments WHERE subscription_id NOT IN (SELECT id FROM subscriptions)").fetchone()[0] == 0
+assert db.daily_report()["total_paid"] == paid_before - 130                      # دفعاته انحذفت من الحسابات
+assert db.get_member(keeper)["name"] == "بيضل"                                  # غيره ما تأثر
+assert db.record_attendance(vuid, at(9, 0))["kind"] == "unknown"                  # بصمته صارت غير معروفة
+assert db.attendance_log(gender="ذكر")                                          # السجل بيشتغل بعد الحذف
+expect_error(lambda: db.delete_member(vid), "غير موجود")
+expect_error(lambda: db.member_delete_summary(999999), "غير موجود")
+newm = db.add_member("جديد بعد الحذف", "52", "حديد", 30, 10, 10, gender="ذكر")      # الرقم ممكن يتعاد استخدامه
+assert db.get_member(newm["member_id"])["name"] == "جديد بعد الحذف"
+# النسخة الاحتياطية بتحتوي اللاعب المحذوف
+con = sqlite3.connect(bk); assert con.execute("SELECT COUNT(*) FROM members WHERE name='سيُحذف'").fetchone()[0] == 1; con.close()
+shutil.rmtree(db.BACKUP_DIR)
+print("8b) delete member ok")
 os.remove("test_features.db")
 
 # 9) ترقية قاعدة بيانات قديمة حقيقية: بدون عمود note وبدون جدول sub_types، وفيها نوع اشتراك مش من القائمة

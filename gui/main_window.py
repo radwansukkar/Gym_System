@@ -115,9 +115,11 @@ class MainWindow:
         buttons = [
             ("تسجيل لاعب جديد", self._open_register),
             ("تجديد اشتراك", lambda: self._open_section_window("renew", RenewWindow)),
-            ("قائمة اللاعبين", lambda: self._open_section_window("members", MembersListWindow)),
+            ("قائمة اللاعبين", lambda: self._open_section_window(
+                "members", lambda root, g: MembersListWindow(root, g, dev=self.dev))),
             ("سجل الحضور", lambda: self._open_section_window("attendance", AttendanceLogWindow)),
-            ("الاشتراكات", lambda: self._open_section_window("subs", SubscriptionsWindow)),
+            ("الاشتراكات", lambda: self._open_section_window(
+                "subs", lambda root, g: SubscriptionsWindow(root, g, dev=self.dev))),
             ("قائمة الموظفين", self._open_staff),
         ]
         n = len(buttons)

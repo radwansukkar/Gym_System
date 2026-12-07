@@ -1,9 +1,12 @@
 """gui/members_list.py - قائمة اللاعبين لقسم الجلسة (شباب أو نساء) + تفاصيل اللاعب وتعديله"""
+import os
+import sqlite3
 import tkinter as tk
 from datetime import date, timedelta
 from tkinter import messagebox, ttk
 
 import db
+from device import DeviceError
 from gui import access
 from gui import common as C
 
@@ -36,9 +39,60 @@ def short_note(note, limit=40):
     return note if len(note) <= limit else note[:limit - 1] + "…"
 
 
+def delete_member_flow(parent, dev, member_id, on_done=None):
+    """
+    حذف لاعب نهائياً: تأكيد (مع شو بينحذف)، حذف بصمته من جهاز البصمة، نسخة احتياطية، وبعدين الحذف من القاعدة.
+    إذا الجهاز مش متصل بنسأل إذا بدك تحذفه من البرنامج بس. on_done() بينادى بعد الحذف الفعلي.
+    """
+    try:
+        info = db.member_delete_summary(member_id)
+    except ValueError as e:
+        messagebox.showwarning("تنبيه", str(e), parent=parent)
+        return
+    text = (f"حذف «{info['name']}» نهائياً؟\n\n"
+            f"بينحذف: {info['subscriptions']} اشتراك، دفعات مجموعها {C.fmt_money(info['paid'])}، "
+            f"{info['attendance']} سجل حضور، وبصمته من الجهاز.\n\n"
+            "تنبيه: دفعاته بتنحذف كمان من التقارير والحسابات القديمة، وما بينفع التراجع.\n"
+            "(بتنحفظ نسخة احتياطية قبل الحذف.)")
+    if not messagebox.askyesno("حذف لاعب نهائياً", text, icon="warning", default="no", parent=parent):
+        return
+
+    def device_step():
+        if dev is None:
+            return None
+        try:
+            if info["device_uid"] in {uid for uid, _ in dev.device_users()}:
+                dev.delete_user(info["device_uid"])
+            return None
+        except DeviceError as e:
+            return str(e)
+
+    def after_device(msg, err):
+        if err is not None:
+            msg = str(err)
+        if msg and not messagebox.askyesno(
+                "تعذر حذف البصمة", f"ما قدرت أحذف بصمته من الجهاز:\n{msg}\n\n"
+                                   "تحذف اللاعب من البرنامج وتخلي بصمته على الجهاز؟",
+                icon="warning", default="no", parent=parent):
+            return
+        try:
+            backup = db.backup_named("before_delete_member")
+            db.delete_member(member_id)
+        except (ValueError, OSError, sqlite3.Error) as e:
+            messagebox.showerror("ما تم الحذف", str(e), parent=parent)
+            return
+        messagebox.showinfo("تم", f"انحذف «{info['name']}» نهائياً.\n"
+                                  f"نسخة احتياطية قبل الحذف: {os.path.basename(backup)}", parent=parent)
+        if on_done:
+            on_done()
+
+    C.run_in_thread(parent, device_step, after_device)
+
+
 class MembersListWindow(access.GatedWindow):
-    def __init__(self, parent, gender):
+    def __init__(self, parent, gender, dev=None):
         super().__init__(parent, gender)
+        self.dev = dev                     # جهاز البصمة (لحذف بصمة لاعب انحذف)
         self.title(f"قائمة اللاعبين - {access.SECTION[gender]}")
         self.configure(bg=C.COLORS["bg"], padx=20, pady=14)
         C.center_on(self, parent, 1000, 680)
@@ -86,9 +140,12 @@ class MembersListWindow(access.GatedWindow):
         self.tree.bind("<Double-1>", lambda e: self._open_details())
         self.tree.bind("<Return>", lambda e: self._open_details())
 
-        btns.columnconfigure((0, 1, 2), weight=1, uniform="b")
+        btns.columnconfigure((0, 1, 2, 3), weight=1, uniform="b")
         tk.Button(btns, text="تفاصيل اللاعب", command=self._open_details, font=C.font(13, True),
                   bg=C.COLORS["btn"], fg="white", relief="flat", cursor="hand2", height=2
+                  ).grid(row=0, column=3, sticky="ew", padx=5)
+        tk.Button(btns, text="حذف اللاعب", command=self._delete_selected, font=C.font(13, True),
+                  bg=C.COLORS["bad"], fg="white", relief="flat", cursor="hand2", height=2
                   ).grid(row=0, column=2, sticky="ew", padx=5)
         tk.Button(btns, text="تغيير كلمة سر القسم",
                   command=lambda: access.change_password(self, self.gender),
@@ -132,18 +189,26 @@ class MembersListWindow(access.GatedWindow):
             return
         if self._details is not None and self._details.winfo_exists():
             self._details.destroy()
-        self._details = MemberDetails(self, int(sel[0]), on_change=self.refresh)
+        self._details = MemberDetails(self, int(sel[0]), on_change=self.refresh, dev=self.dev)
+
+    def _delete_selected(self):
+        sel = self.tree.selection()
+        if not sel:
+            messagebox.showinfo("تنبيه", "اختر لاعب من القائمة أولاً", parent=self)
+            return
+        delete_member_flow(self, self.dev, int(sel[0]), on_done=self.refresh)
 
 
 class MemberDetails(tk.Toplevel):
     """تفاصيل لاعب: بياناته، ملاحظته، سجل اشتراكاته ودفعاته، وتسديد جزء من المتبقي."""
 
-    def __init__(self, parent, member_id, on_change=None):
+    def __init__(self, parent, member_id, on_change=None, dev=None):
         super().__init__(parent)
         self.member_id = member_id
         self.on_change = on_change
+        self.dev = dev
         self.configure(bg=C.COLORS["bg"], padx=20, pady=14)
-        C.center_on(self, parent, 800, 780)
+        C.center_on(self, parent, 800, 820)
         self.transient(parent)
         self.bind("<Escape>", lambda e: self.destroy())
 
@@ -173,6 +238,9 @@ class MemberDetails(tk.Toplevel):
 
         tk.Button(self, text="إغلاق", command=self.destroy, font=C.font(13, True),
                   bg=C.COLORS["cancel"], fg="white", relief="flat", cursor="hand2", height=2
+                  ).pack(side="bottom", fill="x", pady=(8, 0))
+        tk.Button(self, text="حذف اللاعب نهائياً", command=self._delete, font=C.font(11, True),
+                  bg=C.COLORS["bad"], fg="white", relief="flat", cursor="hand2"
                   ).pack(side="bottom", fill="x", pady=(8, 0))
         edit_row = tk.Frame(self, bg=bg)
         edit_row.pack(side="bottom", fill="x", pady=(8, 0))
@@ -243,6 +311,13 @@ class MemberDetails(tk.Toplevel):
         self.reload()
         if self.on_change:
             self.on_change()
+
+    def _delete(self):
+        def done():
+            if self.on_change:
+                self.on_change()
+            self.destroy()
+        delete_member_flow(self, self.dev, self.member_id, on_done=done)
 
     def _edit_member(self):
         EditMemberDialog(self, db.get_member(self.member_id), on_saved=self._changed)

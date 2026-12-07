@@ -70,8 +70,9 @@ class NameDialog(tk.Toplevel):
 
 
 class SubscriptionsWindow(access.GatedWindow):
-    def __init__(self, parent, gender):
+    def __init__(self, parent, gender, dev=None):
         super().__init__(parent, gender)
+        self.dev = dev                   # لحذف بصمة لاعب بيتحذف من تفاصيله
         self.title(f"الاشتراكات - {access.SECTION[gender]}")
         self.configure(bg=C.COLORS["bg"], padx=20, pady=14)
         C.center_on(self, parent, 860, 720)
@@ -221,4 +222,4 @@ class SubscriptionsWindow(access.GatedWindow):
             return
         if self._details is not None and self._details.winfo_exists():
             self._details.destroy()
-        self._details = MemberDetails(self, int(sel[0]), on_change=self.refresh)
+        self._details = MemberDetails(self, int(sel[0]), on_change=self.refresh, dev=self.dev)
